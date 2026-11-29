@@ -129,6 +129,30 @@ def test_simulate_day_force_closes_at_flat_by_when_exit_never_fires():
     assert trade.is_open is False
 
 
+def test_simulate_day_flat_by_is_configurable():
+    bars = _candle() + [_bar(11, 0, SPOT), _bar(11, 1, SPOT)]
+    trade = simulate_day(
+        bars, prev_close=SPOT, vix=20.0, prior_daily_closes=_alternating_closes(), iv_proxy=0.14,
+        expiry_dt=LONG_EXPIRY_DT, trading_days_to_expiry=20, leg_action=SELL_ATM_CALL,
+        entry_condition=ALWAYS_TRUE, exit_condition=NEVER_TRUE, day=DAY, lot_size=75, strike_step=STEP,
+        flat_by=datetime(2026, 1, 5, 11, 0).time(),
+    )
+    assert trade.exit_reason == "eod"
+    assert trade.exit_time == datetime(2026, 1, 5, 11, 0)
+
+
+def test_simulate_day_still_open_before_a_later_flat_by():
+    bars = _candle() + [_bar(15, 15, SPOT)]  # would have force-closed at the default 3:15pm flat-by
+    trade = simulate_day(
+        bars, prev_close=SPOT, vix=20.0, prior_daily_closes=_alternating_closes(), iv_proxy=0.14,
+        expiry_dt=LONG_EXPIRY_DT, trading_days_to_expiry=20, leg_action=SELL_ATM_CALL,
+        entry_condition=ALWAYS_TRUE, exit_condition=NEVER_TRUE, day=DAY, lot_size=75, strike_step=STEP,
+        flat_by=datetime(2026, 1, 5, 15, 25).time(),
+    )
+    assert trade.is_open is True
+    assert trade.exit_time is None
+
+
 def test_simulate_day_still_open_when_bars_run_out_before_eod():
     bars = _candle() + [_bar(9, 21, SPOT)]
     trade = simulate_day(
@@ -286,3 +310,16 @@ def test_live_status_uses_given_expiry_and_entry_time(monkeypatch):
     )
     assert trade is not None
     assert trade.entry_time.time() == dtime(11, 0)
+
+
+def test_run_backtest_flat_by_is_threaded_through(monkeypatch):
+    from datetime import time as dtime
+
+    monkeypatch.setenv("MARKET_DATA_PROVIDER", "mock")
+    summary = run_backtest(
+        "NIFTY", SELL_ATM_CALL, ALWAYS_TRUE, NEVER_TRUE,
+        lookback_trading_days=5, flat_by=dtime(11, 0),
+    )
+    closed = [t for t in summary.trades if not t.is_open]
+    assert closed  # at least one day actually force-closed at the chosen flat-by
+    assert all(t.exit_time.time() == dtime(11, 0) for t in closed)

@@ -26,10 +26,12 @@ Known simplifications, documented rather than hidden:
     the real current chain's solved IV at the selected strike instead,
     since that genuinely exists and is a better number to use.
   * Checked at each minute bar's close only, not intrabar extremes.
-  * Same-day only: whatever's still open at the 3:15pm flat-by time is
-    closed at that bar's price regardless of the exit condition — no
-    overnight carry, matching every other same-day strategy in this app
-    unless told otherwise.
+  * Same-day only: whatever's still open at the flat-by time (``exit_time``,
+    default 3:15pm — this module's original fixed cutoff) is closed at
+    that bar's price regardless of the exit condition — no overnight
+    carry, matching every other same-day strategy in this app unless
+    told otherwise. ``exit_time`` is a chosen clock time, not a fixed
+    assumption, same as ``entry_time`` below.
   * The entry condition is evaluated once, at the moment of a chosen
     clock time (``entry_time``, default 9:19am — the opening candle's
     close, this module's original fixed behavior), against the single
@@ -62,6 +64,7 @@ from app.strategy.legs import Side
 MinuteBar = tuple[datetime, float, float, float, float, int]
 RISK_FREE_RATE = 0.065
 DEFAULT_ENTRY_TIME = time(9, 19)
+DEFAULT_FLAT_BY = FLAT_BY  # 3:15pm — this module's original fixed flat-by cutoff, now a configurable default
 
 
 def _find_bar_at_or_after(bars: list[MinuteBar], target: time) -> int | None:
@@ -172,6 +175,7 @@ def simulate_day(
     lot_size: int,
     strike_step: float,
     entry_time: time = DEFAULT_ENTRY_TIME,
+    flat_by: time = DEFAULT_FLAT_BY,
 ) -> TradeResult | None:
     """Pure function: no feed calls. Fed a full day's bars this always
     resolves to a closed trade (or ``None`` if ``entry_time`` never
@@ -248,7 +252,7 @@ def simulate_day(
         if exit_condition.evaluate(snap):
             exit_time, exit_reason = ts, "exit_condition"
             break
-        if ts.time() >= FLAT_BY:
+        if ts.time() >= flat_by:
             exit_time, exit_reason = ts, "eod"
             break
 
@@ -310,6 +314,7 @@ def run_backtest(
     lookback_trading_days: int = 20,
     as_of: date | None = None,
     entry_time: time = DEFAULT_ENTRY_TIME,
+    flat_by: time = DEFAULT_FLAT_BY,
     expiry_index: int = 0,
 ) -> BacktestSummary:
     """Backtest over the last ``lookback_trading_days`` completed trading
@@ -359,7 +364,7 @@ def run_backtest(
         trade = simulate_day(
             bars, inputs["prev_close"], vix, inputs["prior_daily_closes"], instrument.base_iv,
             inputs["expiry_dt"], inputs["trading_days_to_expiry"], leg_action, entry_condition,
-            exit_condition, day, instrument.lot_size, instrument.strike_step, entry_time=entry_time,
+            exit_condition, day, instrument.lot_size, instrument.strike_step, entry_time=entry_time, flat_by=flat_by,
         )
         (trades if trade is not None else skipped).append(trade if trade is not None else DaySkip(day, "no_signal"))
 
@@ -373,6 +378,7 @@ def live_status(
     exit_condition: Condition,
     as_of: date | None = None,
     entry_time: time = DEFAULT_ENTRY_TIME,
+    flat_by: time = DEFAULT_FLAT_BY,
     expiry: date | None = None,
 ) -> tuple[TradeResult | None, str | None]:
     """Today's status, freshly re-evaluated every call: ``(trade, reason)``.
@@ -439,6 +445,6 @@ def live_status(
     trade = simulate_day(
         bars, inputs["prev_close"], vix, inputs["prior_daily_closes"], iv_proxy,
         inputs["expiry_dt"], inputs["trading_days_to_expiry"], leg_action, entry_condition,
-        exit_condition, today, instrument.lot_size, strike_step, entry_time=entry_time,
+        exit_condition, today, instrument.lot_size, strike_step, entry_time=entry_time, flat_by=flat_by,
     )
     return (trade, None) if trade is not None else (None, "entry condition not met today")

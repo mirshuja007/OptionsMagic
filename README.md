@@ -534,7 +534,12 @@ backtests take an `expiry_index` (0 = nearest, 1 = the one after that,
 `app.data.mock_feed.available_expiries`/`_default_expiry` already use
 and are tested against for every instrument's real weekly/monthly
 rules; live mode instead takes one concrete calendar date, since live
-only ever evaluates today.
+only ever evaluates today. **Exit/flat-by time** got the same fix right
+after, for the same reason (the force-close cutoff was silently fixed
+at 3:15pm): now a chosen clock time (`flat_by`, default 3:15pm,
+preserved as the default) instead of a hardcoded constant — whatever's
+still open at that time closes there regardless of the exit condition,
+same behavior as before, just no longer locked to one specific time.
 
 **A fixed-time short straddle** (`app.analytics.short_straddle_time`,
 `app.backtest.short_straddle_time_backtest`) — a separate, deliberately

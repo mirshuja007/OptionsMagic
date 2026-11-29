@@ -187,11 +187,12 @@ def _render_custom() -> None:
 
     symbol = st.selectbox("Symbol", ovb.WATCHLIST, key="custom_symbol")
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     lookback = c1.number_input(
         "Lookback (trading days)", min_value=5, max_value=250, value=30, step=5, key="custom_lookback",
     )
     entry_time = c2.time_input("Entry time (checked once)", value=dtime(9, 19), key="custom_entry_time")
+    flat_by = c3.time_input("Exit / flat-by time", value=dtime(15, 15), key="custom_flat_by")
 
     try:
         expiries = available_expiries(symbol)
@@ -199,11 +200,11 @@ def _render_custom() -> None:
         expiries = []
     if expiries:
         expiry_labels = [f"{d.isoformat()} ({'nearest' if i == 0 else f'+{i}'})" for i, d in enumerate(expiries)]
-        expiry_idx = c3.selectbox(
+        expiry_idx = c4.selectbox(
             "Expiry", range(len(expiries)), format_func=lambda i: expiry_labels[i], key="custom_expiry_idx",
         )
     else:
-        c3.caption("Expiry list unavailable — defaulting to nearest.")
+        c4.caption("Expiry list unavailable — defaulting to nearest.")
         expiry_idx = 0
 
     st.caption(
@@ -249,10 +250,10 @@ def _render_custom() -> None:
         key_prefix="custom_exit",
         title="Exit conditions",
         help_text=(
-            "Checked every minute after entry; whatever's still open gets flattened at 3:15pm regardless. "
-            "No rows = ride to that flat-by cutoff with no condition-based exit at all. \"Option premium "
-            "change\" here normally references entry (e.g. entry, >=, 100 = close once the premium has "
-            "doubled from your own fill)."
+            "Checked every minute after entry; whatever's still open gets flattened at the exit/flat-by "
+            "time chosen above regardless. No rows = ride to that flat-by cutoff with no condition-based "
+            "exit at all. \"Option premium change\" here normally references entry (e.g. entry, >=, 100 = "
+            "close once the premium has doubled from your own fill)."
         ),
         premium_references=["entry", "day_open", "prev_close"],
         default_if_empty=AlwaysFalse(),
@@ -269,7 +270,7 @@ def _render_custom() -> None:
         try:
             result = run_backtest(
                 symbol, leg_action, entry_condition, exit_condition, lookback_trading_days=lookback,
-                entry_time=entry_time, expiry_index=int(expiry_idx),
+                entry_time=entry_time, flat_by=flat_by, expiry_index=int(expiry_idx),
             )
         except Exception as exc:  # noqa: BLE001
             err = str(exc)
