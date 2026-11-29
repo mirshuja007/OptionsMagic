@@ -414,7 +414,12 @@ ever looks at the live moment: a conservative same-bar stop/target
 tie-break (stop wins if a single minute bar touches both), entry filling
 exactly at the opening candle's trigger level (matching the live page's
 own documented convention), and a forced end-of-day close as a safety net
-if a trade is somehow still open past the 3:15pm flat-by rule. The date
+if a trade is somehow still open past the flat-by rule. That flat-by
+time (the deck ties "no fresh entries after" and "force-close by" to the
+same clock time, default 3:15pm, preserved as the default) is a Backtest
+Lab picker, not a hardcoded constant, matching the same fix already made
+for the Custom strategy's own flat-by/entry-time/expiry choices below.
+The date
 range is "the last N completed trading days before today" rather than a
 free-form start/end pair, since both `daily_series` and
 `minute_ohlc_series` are anchored to "now" looking backward (mock mode

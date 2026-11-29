@@ -107,6 +107,27 @@ def test_simulate_day_no_fresh_entries_after_cutoff():
     assert results == []
 
 
+def test_simulate_day_flat_by_is_configurable():
+    from datetime import time as dtime
+
+    bars = _padding() + [
+        _bar(9, 21, 103, 106, 102, 105),   # long entry at 105; stays inside stop/target all day
+        _bar(11, 0, 104, 104, 103, 103),   # chosen flat-by cutoff, no stop/target hit
+    ]
+    results = simulate_day(bars, CANDLE, "both", DAY, "NIFTY", CAPITAL, RISK_PCT, "min", flat_by=dtime(11, 0))
+    assert len(results) == 1
+    assert results[0].exit_reason == "flat"
+    assert results[0].exit_price == 103.0
+
+
+def test_simulate_day_no_fresh_entries_after_a_configurable_cutoff():
+    from datetime import time as dtime
+
+    bars = _padding() + [_bar(10, 30, 106, 107, 106, 106)]  # breakout, but after the chosen cutoff
+    results = simulate_day(bars, CANDLE, "both", DAY, "NIFTY", CAPITAL, RISK_PCT, "min", flat_by=dtime(10, 0))
+    assert results == []
+
+
 def test_simulate_day_skips_disallowed_direction_then_takes_allowed_one_later():
     bars = _padding() + [
         _bar(9, 21, 103, 106, 102, 104),   # long breakout, but bias is short_only -> skipped, not entered
@@ -165,6 +186,18 @@ def test_run_backtest_against_mock_feed_covers_every_requested_day(monkeypatch):
     skip_days = {s.day for s in summary.skipped_days}
     assert trade_days.isdisjoint(skip_days)
     assert len(trade_days | skip_days) == 10
+
+
+def test_run_backtest_flat_by_blocks_all_entries_when_set_before_opening_candle_closes(monkeypatch):
+    # OPENING_CANDLE_MINUTES ends at 9:20 -- a flat_by of 9:20 means the very first bar
+    # simulate_day looks at for a fresh entry already fails "ts.time() >= flat_by", so no
+    # day can ever produce a trade. Proves flat_by actually reaches simulate_day via
+    # run_backtest, not just that simulate_day's own direct-call tests pass.
+    from datetime import time as dtime
+
+    monkeypatch.setenv("MARKET_DATA_PROVIDER", "mock")
+    summary = run_backtest("NIFTY", lookback_trading_days=5, flat_by=dtime(9, 20))
+    assert summary.total_trades == 0
 
 
 def test_run_backtest_different_symbols_are_independent(monkeypatch):

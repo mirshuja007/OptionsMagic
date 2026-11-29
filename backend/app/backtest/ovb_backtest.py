@@ -42,7 +42,6 @@ from app.analytics.opening_volume_breakout import (
     BIAS_SYMBOL,
     DAILY_TRADE_LIMIT,
     FLAT_BY,
-    NO_FRESH_TRADES_AFTER,
     OPENING_CANDLE_MINUTES,
     Bias,
     Direction,
@@ -143,11 +142,19 @@ def simulate_day(
     capital: float,
     risk_pct: float,
     target_choice: TargetChoice,
+    flat_by: dtime = FLAT_BY,
 ) -> list[TradeResult]:
     """Replay one day's post-opening-candle minute bars against the
     Opening Volume Breakout rules, returning every completed trade (up to
     ``DAILY_TRADE_LIMIT``). Pure function of its inputs — no feed calls —
     so it's directly unit-testable with hand-built bar lists.
+
+    ``flat_by`` governs both cutoffs the source deck ties to the same
+    clock time (see ``app.analytics.opening_volume_breakout``'s
+    ``NO_FRESH_TRADES_AFTER``/``FLAT_BY`` docstring note): no fresh entry
+    is taken at or after this time, and anything still open is force-flat
+    at this time — one chosen time, not two independently configurable
+    ones, since the two were never confirmed as separable.
     """
     results: list[TradeResult] = []
     active: dict | None = None
@@ -157,7 +164,7 @@ def simulate_day(
         ts, o, h, l, c, v = bars[i]
 
         if active is None:
-            if ts.time() >= NO_FRESH_TRADES_AFTER:
+            if ts.time() >= flat_by:
                 break
             direction = _breakout_direction(h, l, c, candle)
             if direction is not None and direction_allowed(direction, bias):
@@ -179,7 +186,7 @@ def simulate_day(
             exit_reason, exit_price = "stop", levels.stop
         elif hit_target:
             exit_reason, exit_price = "target", target_price
-        elif ts.time() >= FLAT_BY:
+        elif ts.time() >= flat_by:
             exit_reason, exit_price = "flat", c
 
         if exit_reason is not None:
@@ -229,10 +236,14 @@ def run_backtest(
     risk_pct: float = 0.01,
     target_choice: TargetChoice = "min",
     as_of: date | None = None,
+    flat_by: dtime = FLAT_BY,
 ) -> BacktestSummary:
     """Run Opening Volume Breakout over the last ``lookback_trading_days``
     completed trading days before ``as_of`` (default: today — so the range
-    never includes today's possibly-still-open session).
+    never includes today's possibly-still-open session). ``flat_by``
+    (default 3:15pm, this module's original fixed cutoff) governs both
+    the no-fresh-entries cutoff and the force-flat cutoff — see
+    ``simulate_day``'s docstring.
     """
     from app.data.feed import daily_series, minute_ohlc_series
 
@@ -301,7 +312,7 @@ def run_backtest(
         change_pct = (bias_candle.close - prev_close) / prev_close * 100.0
         bias = opening_bias(change_pct)
 
-        day_trades = simulate_day(bars, candle, bias, day, symbol, capital, risk_pct, target_choice)
+        day_trades = simulate_day(bars, candle, bias, day, symbol, capital, risk_pct, target_choice, flat_by=flat_by)
         if day_trades:
             trades.extend(day_trades)
         else:

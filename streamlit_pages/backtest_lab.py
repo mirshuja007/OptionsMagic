@@ -61,6 +61,8 @@ def render() -> None:
 def _render_ovb() -> None:
     from app.analytics import opening_volume_breakout as ovb
 
+    from datetime import time as dtime
+
     symbol = st.selectbox("Symbol", ovb.WATCHLIST)
 
     col1, col2, col3, col4 = st.columns(4)
@@ -69,6 +71,14 @@ def _render_ovb() -> None:
     risk_pct = col3.number_input("Risk per trade (%)", min_value=0.1, max_value=10.0, value=1.0, step=0.1) / 100.0
     target_label = col4.selectbox("Target", ["1:2 (min)", "1:3 (ideal)"])
     target_choice = "min" if target_label.startswith("1:2") else "ideal"
+
+    flat_by = st.time_input(
+        "No fresh entries / force-flat cutoff", value=dtime(15, 15), key="ovb_flat_by",
+        help=(
+            "The source deck ties both to the same clock time: no fresh breakout entry is taken at or "
+            "after this time, and anything still open is force-closed at this time."
+        ),
+    )
 
     if not st.button("Run Backtest", type="primary", key="ovb_run"):
         return
@@ -80,7 +90,7 @@ def _render_ovb() -> None:
         try:
             result = run_backtest(
                 symbol, lookback_trading_days=lookback, capital=capital, risk_pct=risk_pct,
-                target_choice=target_choice,
+                target_choice=target_choice, flat_by=flat_by,
             )
         except Exception as exc:  # noqa: BLE001 — surface any feed/auth error with context, not a raw traceback
             err = str(exc)
