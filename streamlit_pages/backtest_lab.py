@@ -3,12 +3,13 @@ trading days and tallies how it would have done — win rate, P&L,
 drawdown — rather than only ever evaluating "what does today look like"
 the way every other page in this app does.
 
-Three strategies are wired in: Opening Volume Breakout
+Four strategies are wired in: Opening Volume Breakout
 (``app.backtest.ovb_backtest``), the VIX + opening-gap put/call ratio
-strategy (``app.backtest.vix_gap_ratio_backtest``), and a general,
+strategy (``app.backtest.vix_gap_ratio_backtest``), a general,
 user-assembled Custom strategy (``app.backtest.custom_strategy_backtest``)
-built from the condition toolkit in ``app.analytics.conditions`` — see
-each module's docstring for its own backtest-specific assumptions
+built from the condition toolkit in ``app.analytics.conditions``, and a
+fixed-time short straddle (``app.backtest.short_straddle_time_backtest``)
+— see each module's docstring for its own backtest-specific assumptions
 (same-bar stop/target tie-breaks, entry fill conventions, how option
 premiums get repriced when no real historical quote is resolvable). This
 is a genuinely slow operation against live Kite data (one Historical
@@ -43,6 +44,7 @@ def render() -> None:
             "Opening Volume Breakout (System 1)",
             "VIX + Gap Put/Call Ratio (NIFTY weekly)",
             "Custom (Condition Builder)",
+            "Short Straddle (2:30pm → 3:28pm)",
         ],
     )
 
@@ -50,8 +52,10 @@ def render() -> None:
         _render_ovb()
     elif strategy.startswith("VIX + Gap"):
         _render_vix_gap_ratio()
-    else:
+    elif strategy.startswith("Custom"):
         _render_custom()
+    else:
+        _render_short_straddle_time()
 
 
 def _render_ovb() -> None:
@@ -270,6 +274,62 @@ def _render_custom() -> None:
         st.dataframe(rows, use_container_width=True, hide_index=True)
     else:
         st.info("No trades fired in this window — the entry condition screened out every day.")
+
+
+def _render_short_straddle_time() -> None:
+    from app.analytics.short_straddle_time import ENTRY_TIME, EXIT_TIME
+    from app.data.instruments import INDICES
+
+    st.caption(
+        f"Sells ATM CE + ATM PE at {ENTRY_TIME.strftime('%H:%M')}, exits both at "
+        f"{EXIT_TIME.strftime('%H:%M')}, every day — no stop-loss or profit target, holds the full window "
+        "regardless of P&L. See app.backtest.short_straddle_time_backtest's module docstring for the full "
+        "confirmed rule set and its Black-Scholes-reprice simplifications."
+    )
+
+    col1, col2, col3 = st.columns(3)
+    symbol = col1.selectbox("Index", list(INDICES.keys()), key="sst_symbol")
+    lookback = col2.number_input("Lookback (trading days)", min_value=5, max_value=250, value=30, step=5, key="sst_lookback")
+    lots = col3.number_input("Lots", min_value=1, max_value=50, value=1, step=1, key="sst_lots")
+
+    if not st.button("Run Backtest", type="primary", key="sst_run"):
+        return
+
+    from app.backtest.short_straddle_time_backtest import run_backtest
+
+    with st.spinner(f"Replaying the last {lookback} trading days for {symbol}..."):
+        result, err = None, None
+        try:
+            result = run_backtest(symbol, lots=int(lots), lookback_trading_days=lookback)
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc)
+
+    if err:
+        st.error(f"Backtest failed: {err}")
+        return
+
+    st.divider()
+    st.markdown(f"**Results — {symbol}, last {lookback} trading days**")
+    _summary_metrics(result)
+    _skip_caption(result, lookback)
+
+    if result.trades:
+        _equity_chart(result)
+        st.markdown("**Trade log**")
+        rows = [
+            {
+                "Date": t.day.isoformat(),
+                "Strike": f"{t.strike:.0f} straddle",
+                "Call": f"{t.call.entry_premium:.2f} → {t.call.current_premium:.2f}",
+                "Put": f"{t.put.entry_premium:.2f} → {t.put.current_premium:.2f}",
+                "Exit": f"{t.exit_time.strftime('%H:%M')} ({t.exit_reason.replace('_', ' ')})" if t.exit_time else "still open",
+                "P&L": fmt_currency(t.pnl_rupees),
+            }
+            for t in result.trades
+        ]
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+    else:
+        st.info("No trades fired in this window — the entry time never occurred in the fetched data for any day.")
 
 
 def _summary_metrics(result) -> None:

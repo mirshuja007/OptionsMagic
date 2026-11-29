@@ -518,6 +518,30 @@ type and parameters from a dropdown, combine multiple rows with a single
 AND/OR choice per entry/exit side (a flat list + one combinator, not a
 nested expression-tree editor, matching what was actually asked for).
 
+**A fixed-time short straddle** (`app.analytics.short_straddle_time`,
+`app.backtest.short_straddle_time_backtest`) — a separate, deliberately
+simple strategy confirmed exactly as given: sell ATM CE + ATM PE at
+2:30pm, exit both at 3:28pm, every day, no stop-loss or profit target
+(holds the full window regardless of P&L, since none was requested),
+choice of any listed index (NIFTY/BANKNIFTY/FINNIFTY/MIDCPNIFTY/SENSEX —
+weekly *and* monthly expiry cadences both handled, via the same
+`mock_feed._default_expiry` cadence formula the expiry-calendar tests
+already verify). Built as its own dedicated two-leg engine rather than
+forced into the single-leg custom-strategy engine or the condition
+toolkit (there's no entry/exit *condition* here at all, just two clock
+times) — same precedent as VIX+Gap Ratio getting its own engine instead
+of being bent to fit something that doesn't match its shape. Same
+dual-mode `simulate_day` design as everywhere else. The live page is
+also where `app.analytics.greek_explainer` debuts: rather than showing
+raw delta/gamma/theta/vega numbers and leaving the reader to interpret
+them, it turns the position's *signed* Greeks (short both legs, so
+position Greeks are the negative of the raw per-contract ones — short
+gamma, short vega, positive/collecting theta) into plain-language
+sentences about how the position reacts to the next move in the
+underlying, each paired with its ₹-per-unit-move figure. Reachable from
+**Backtest Lab** (as a fourth strategy option) and a dedicated **Short
+Straddle (Live)** page.
+
 ```
 streamlit_app.py          entry point — page nav, secrets sync, provider badge
 streamlit_pages/research.py   Research Mode (option chain, analytics, commentary)
@@ -526,9 +550,10 @@ streamlit_pages/cas.py        Futures Monitor (live NIFTY/SENSEX futures — see
 streamlit_pages/strangle_system.py  Strangle Windows (2 Hour Trading Strategy paper-tracker)
 streamlit_pages/opening_volume_breakout.py  Opening Volume Breakout (System 1 paper-tracker)
 streamlit_pages/greeks_scenario.py  Greeks Scenario Calculator (Greeks + volatility what-if sizing aid)
-streamlit_pages/backtest_lab.py  Backtest Lab (multi-day systematic backtester: OVB, VIX+Gap Ratio, Custom)
+streamlit_pages/backtest_lab.py  Backtest Lab (multi-day systematic backtester: OVB, VIX+Gap Ratio, Custom, Short Straddle)
 streamlit_pages/vix_gap_ratio_live.py  VIX + Gap Ratio (Live) — automated paper-tracker, no manual confirmation
 streamlit_pages/custom_strategy_live.py  Custom Strategy (Live) — automated paper-tracker for the condition-built engine
+streamlit_pages/short_straddle_time_live.py  Short Straddle (Live) — fixed-time straddle paper-tracker + live Greeks explanations
 streamlit_pages/condition_builder.py  shared "add a condition row" widget, used by Backtest Lab's Custom strategy + its live page
 streamlit_pages/kite_login.py In-app "Login with Kite" panel (Research Mode) — see below
 streamlit_pages/common.py     sys.path setup, Secrets->env sync, formatting helpers

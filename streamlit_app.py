@@ -60,7 +60,7 @@ page = st.sidebar.radio(
     [
         "Research Mode", "Strategy Command Mode", "Futures Monitor", "Strangle Windows",
         "Opening Volume Breakout", "Greeks Scenario Calculator", "Backtest Lab", "VIX + Gap Ratio (Live)",
-        "Custom Strategy (Live)",
+        "Custom Strategy (Live)", "Short Straddle (Live)",
     ],
     label_visibility="collapsed",
 )
@@ -97,7 +97,11 @@ elif page == "VIX + Gap Ratio (Live)":
     from streamlit_pages.vix_gap_ratio_live import render as render_vix_gap_ratio_live
 
     render_vix_gap_ratio_live()
-else:
+elif page == "Custom Strategy (Live)":
     from streamlit_pages.custom_strategy_live import render as render_custom_strategy_live
 
     render_custom_strategy_live()
+else:
+    from streamlit_pages.short_straddle_time_live import render as render_short_straddle_time_live
+
+    render_short_straddle_time_live()
