@@ -181,9 +181,36 @@ def _render_custom() -> None:
         "exactly how each condition is evaluated and what's deliberately single-leg/same-day about this."
     )
 
+    from datetime import time as dtime
+
+    from app.data.feed import available_expiries
+
     symbol = st.selectbox("Symbol", ovb.WATCHLIST, key="custom_symbol")
-    lookback = st.number_input(
+
+    c1, c2, c3 = st.columns(3)
+    lookback = c1.number_input(
         "Lookback (trading days)", min_value=5, max_value=250, value=30, step=5, key="custom_lookback",
+    )
+    entry_time = c2.time_input("Entry time (checked once)", value=dtime(9, 19), key="custom_entry_time")
+
+    try:
+        expiries = available_expiries(symbol)
+    except Exception:  # noqa: BLE001 — a feed hiccup here shouldn't block the rest of the form
+        expiries = []
+    if expiries:
+        expiry_labels = [f"{d.isoformat()} ({'nearest' if i == 0 else f'+{i}'})" for i, d in enumerate(expiries)]
+        expiry_idx = c3.selectbox(
+            "Expiry", range(len(expiries)), format_func=lambda i: expiry_labels[i], key="custom_expiry_idx",
+        )
+    else:
+        c3.caption("Expiry list unavailable — defaulting to nearest.")
+        expiry_idx = 0
+
+    st.caption(
+        "Backtests re-resolve this same \"which expiry in the sequence\" choice fresh for each replayed day "
+        "(so a weekly-cadence symbol like NIFTY gets that day's nearest/next weekly expiry, a monthly-only "
+        "symbol like BANKNIFTY gets its nearest/next monthly one); live mode trades the exact calendar date "
+        "shown above, since live only ever evaluates today."
     )
 
     st.markdown("### Action — what to trade when the entry condition fires")
@@ -209,9 +236,9 @@ def _render_custom() -> None:
         key_prefix="custom_entry",
         title="Entry conditions",
         help_text=(
-            "Checked once, right when the 9:15-9:20 opening candle closes. No rows = enter every day "
-            "(no screener). \"Option premium change\" here should reference today's open or yesterday's "
-            "close, not entry — there's no position yet to compare against at this point."
+            "Checked once, at the entry time chosen above. No rows = enter every day (no screener). "
+            "\"Option premium change\" here should reference today's open or yesterday's close, not "
+            "entry — there's no position yet to compare against at this point."
         ),
         premium_references=["day_open", "prev_close"],
         default_if_empty=AlwaysTrue(),
@@ -242,6 +269,7 @@ def _render_custom() -> None:
         try:
             result = run_backtest(
                 symbol, leg_action, entry_condition, exit_condition, lookback_trading_days=lookback,
+                entry_time=entry_time, expiry_index=int(expiry_idx),
             )
         except Exception as exc:  # noqa: BLE001
             err = str(exc)

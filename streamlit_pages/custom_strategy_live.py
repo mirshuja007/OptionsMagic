@@ -38,12 +38,30 @@ def render() -> None:
     st.warning(
         "Paper only — nothing here places a real order. Known simplifications (see "
         "app.backtest.custom_strategy_backtest's module docstring): option premiums come from a "
-        "Black-Scholes reprice, the entry condition is checked once at the 9:15-9:20 opening candle "
+        "Black-Scholes reprice, the entry condition is checked once at the entry time chosen below "
         "(not continuously re-armed), and whatever's open is force-closed at 3:15pm regardless of the "
         "exit condition. Educational reference only, not investment advice."
     )
 
+    from datetime import time as dtime
+
+    from app.data.feed import available_expiries
+
     symbol = st.selectbox("Symbol", ovb.WATCHLIST, key="custom_live_symbol")
+
+    c1, c2 = st.columns(2)
+    entry_time = c1.time_input("Entry time (checked once)", value=dtime(9, 19), key="custom_live_entry_time")
+    try:
+        expiries = available_expiries(symbol)
+    except Exception:  # noqa: BLE001 — a feed hiccup here shouldn't block the rest of the form
+        expiries = []
+    if expiries:
+        expiry = c2.selectbox(
+            "Expiry", expiries, format_func=lambda d: d.isoformat(), key="custom_live_expiry",
+        )
+    else:
+        c2.caption("Expiry list unavailable — defaulting to nearest.")
+        expiry = None
 
     st.markdown("### Action — what to trade when the entry condition fires")
     a1, a2, a3, a4 = st.columns(4)
@@ -71,9 +89,9 @@ def render() -> None:
         key_prefix="custom_live_entry",
         title="Entry conditions",
         help_text=(
-            "Checked once, right when the 9:15-9:20 opening candle closes. No rows = enter every day "
-            "(no screener). \"Option premium change\" here should reference today's open or yesterday's "
-            "close, not entry — there's no position yet to compare against at this point."
+            "Checked once, at the entry time chosen above. No rows = enter every day (no screener). "
+            "\"Option premium change\" here should reference today's open or yesterday's close, not "
+            "entry — there's no position yet to compare against at this point."
         ),
         premium_references=["day_open", "prev_close"],
         default_if_empty=AlwaysTrue(),
@@ -96,17 +114,17 @@ def render() -> None:
     st.divider()
     auto_refresh = st.toggle(f"Live refresh ({POLL_SECONDS}s)", value=True, key="custom_live_autorefresh")
     if auto_refresh:
-        _live_panel(symbol, leg_action, entry_condition, exit_condition)
+        _live_panel(symbol, leg_action, entry_condition, exit_condition, entry_time, expiry)
     else:
-        _render(symbol, leg_action, entry_condition, exit_condition)
+        _render(symbol, leg_action, entry_condition, exit_condition, entry_time, expiry)
 
 
 @st.fragment(run_every=f"{POLL_SECONDS}s")
-def _live_panel(symbol, leg_action, entry_condition, exit_condition) -> None:
-    _render(symbol, leg_action, entry_condition, exit_condition)
+def _live_panel(symbol, leg_action, entry_condition, exit_condition, entry_time, expiry) -> None:
+    _render(symbol, leg_action, entry_condition, exit_condition, entry_time, expiry)
 
 
-def _render(symbol, leg_action, entry_condition, exit_condition) -> None:
+def _render(symbol, leg_action, entry_condition, exit_condition, entry_time, expiry) -> None:
     from datetime import datetime
 
     from app.core.timezone import IST
@@ -127,7 +145,9 @@ def _render(symbol, leg_action, entry_condition, exit_condition) -> None:
     from app.backtest.custom_strategy_backtest import live_status
 
     try:
-        trade, reason = live_status(symbol, leg_action, entry_condition, exit_condition)
+        trade, reason = live_status(
+            symbol, leg_action, entry_condition, exit_condition, entry_time=entry_time, expiry=expiry,
+        )
     except Exception as exc:  # noqa: BLE001 — surface any feed/auth error with context, not a raw traceback
         st.error(f"Couldn't evaluate today's setup: {exc}")
         return

@@ -30,27 +30,45 @@ Known simplifications, documented rather than hidden:
     closed at that bar's price regardless of the exit condition — no
     overnight carry, matching every other same-day strategy in this app
     unless told otherwise.
-  * The entry condition is evaluated once, at the moment the opening
-    candle (9:15-9:20) closes, against the single option the action's
-    strike selection resolves to at that spot. It is not re-evaluated
-    later in the day if it was false at that moment — this is an entry
-    *screener* checked once per day, not a continuously-armed trigger.
+  * The entry condition is evaluated once, at the moment of a chosen
+    clock time (``entry_time``, default 9:19am — the opening candle's
+    close, this module's original fixed behavior), against the single
+    option the action's strike selection resolves to at that spot. It is
+    not re-evaluated later in the day if it was false at that moment —
+    this is an entry *screener* checked once per day, not a
+    continuously-armed trigger.
+  * Expiry is a deliberate choice, not a fixed "always nearest weekly"
+    assumption — backtests pick ``expiry_index`` (0 = the nearest listed
+    expiry *from each replayed day*, 1 = the one after that, etc., via
+    ``app.data.mock_feed.available_expiries``'s cadence formula, correct
+    for both weekly- and monthly-only instruments); live mode instead
+    takes one concrete ``expiry`` date (from ``app.data.feed
+    .available_expiries``'s real, today-anchored list), since live only
+    ever evaluates today.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from app.analytics.conditions import Condition, MarketSnapshot
 from app.analytics.custom_strategy import LegAction, select_strike
-from app.analytics.opening_volume_breakout import FLAT_BY, OPENING_CANDLE_MINUTES, aggregate_opening_candle
+from app.analytics.opening_volume_breakout import FLAT_BY
 from app.analytics.vix_gap_ratio import historical_expected_move_pct
 from app.core.black_scholes import Greeks, OptionType, greeks as bs_greeks, intrinsic_value, price as bs_price
 from app.strategy.legs import Side
 
 MinuteBar = tuple[datetime, float, float, float, float, int]
 RISK_FREE_RATE = 0.065
+DEFAULT_ENTRY_TIME = time(9, 19)
+
+
+def _find_bar_at_or_after(bars: list[MinuteBar], target: time) -> int | None:
+    for i, bar in enumerate(bars):
+        if bar[0].time() >= target:
+            return i
+    return None
 
 
 def _leg_premium(spot: float, strike: float, t: float, iv: float, option_type: OptionType) -> float:
@@ -153,19 +171,21 @@ def simulate_day(
     day: date,
     lot_size: int,
     strike_step: float,
+    entry_time: time = DEFAULT_ENTRY_TIME,
 ) -> TradeResult | None:
     """Pure function: no feed calls. Fed a full day's bars this always
-    resolves to a closed trade (or ``None`` if the entry condition never
-    fired); fed only *part* of a day's bars (today, so far), the returned
+    resolves to a closed trade (or ``None`` if ``entry_time`` never
+    occurs in ``bars`` at all, or the entry condition never fired); fed
+    only *part* of a day's bars (today, so far), the returned
     ``TradeResult`` may still be ``is_open`` — the live paper-tracker's
     exact state at the moment the bars run out.
     """
-    if len(bars) < OPENING_CANDLE_MINUTES:
+    entry_idx = _find_bar_at_or_after(bars, entry_time)
+    if entry_idx is None:
         return None
 
-    candle = aggregate_opening_candle(bars)
-    spot_at_entry = candle.close
-    entry_ts = bars[OPENING_CANDLE_MINUTES - 1][0]
+    spot_at_entry = bars[entry_idx][4]
+    entry_ts = bars[entry_idx][0]
     day_open_ts, day_open_spot = bars[0][0], bars[0][1]
 
     expected_move_pct = historical_expected_move_pct(prior_daily_closes, trading_days_to_expiry)
@@ -213,7 +233,7 @@ def simulate_day(
     exit_time: datetime | None = None
     exit_reason = "open"
 
-    for ts, _o, _h, _l, c, _v in bars[OPENING_CANDLE_MINUTES:]:
+    for ts, _o, _h, _l, c, _v in bars[entry_idx + 1:]:
         t_now = max((expiry_dt - ts).total_seconds() / (365.0 * 24 * 3600), 1e-6)
         current_premium = _leg_premium(c, strike, t_now, iv_proxy, option_type)
         g_now = _leg_greeks(c, strike, t_now, iv_proxy, option_type)
@@ -250,16 +270,29 @@ def _trading_days_to_expiry(day: date, expiry_date: date) -> int:
     return count
 
 
-def _resolve_day_inputs(symbol: str, day: date, close_by_date: dict[date, float]):
+def _resolve_day_inputs(
+    symbol: str, day: date, close_by_date: dict[date, float], expiry_index: int = 0, expiry_override: date | None = None,
+):
+    """``expiry_override`` (a concrete date, for live mode) wins outright;
+    otherwise ``expiry_index`` picks which upcoming expiry *from this
+    particular day* to use (0 = nearest, 1 = the one after that, ...),
+    via the same cadence formula ``app.data.mock_feed.available_expiries``
+    already uses and is tested against for every instrument — weekly and
+    monthly cadences alike, not a "nearest weekly" assumption that's
+    wrong for most non-NIFTY/SENSEX symbols.
+    """
     from app.data.instruments import get_instrument
-    from app.data.mock_feed import next_weekly_expiry
+    from app.data.mock_feed import available_expiries as mock_available_expiries
 
     prior_dates = sorted(d for d in close_by_date if d < day)
     if len(prior_dates) < 3:
         return None
 
     instrument = get_instrument(symbol)
-    expiry_date = next_weekly_expiry(day, instrument.expiry_weekday)
+    if expiry_override is not None:
+        expiry_date = expiry_override
+    else:
+        expiry_date = mock_available_expiries(symbol, today=day, count=expiry_index + 1)[expiry_index]
     expiry_dt = datetime.combine(expiry_date, instrument.session_end)
     return {
         "prev_close": close_by_date[prior_dates[-1]],
@@ -276,11 +309,15 @@ def run_backtest(
     exit_condition: Condition,
     lookback_trading_days: int = 20,
     as_of: date | None = None,
+    entry_time: time = DEFAULT_ENTRY_TIME,
+    expiry_index: int = 0,
 ) -> BacktestSummary:
     """Backtest over the last ``lookback_trading_days`` completed trading
     days before ``as_of`` (default today). Uses the instrument's static
     ``base_iv`` as the IV proxy (see module docstring) — there's no
-    historical IV surface to replay instead.
+    historical IV surface to replay instead. ``expiry_index`` picks which
+    upcoming expiry *from each replayed day* to trade (0 = nearest, per
+    that day's own cadence) — see ``_resolve_day_inputs``.
     """
     from app.analytics.opening_volume_breakout import prior_trading_days
     from app.data.feed import daily_series, india_vix, minute_ohlc_series
@@ -304,11 +341,11 @@ def run_backtest(
             bars = minute_ohlc_series(symbol, session_date=day)
         except Exception:  # noqa: BLE001
             bars = []
-        if not bars or len(bars) < OPENING_CANDLE_MINUTES:
+        if not bars or _find_bar_at_or_after(bars, entry_time) is None:
             skipped.append(DaySkip(day, "insufficient_bars"))
             continue
 
-        inputs = _resolve_day_inputs(symbol, day, close_by_date)
+        inputs = _resolve_day_inputs(symbol, day, close_by_date, expiry_index=expiry_index)
         if inputs is None:
             skipped.append(DaySkip(day, "insufficient_history"))
             continue
@@ -322,7 +359,7 @@ def run_backtest(
         trade = simulate_day(
             bars, inputs["prev_close"], vix, inputs["prior_daily_closes"], instrument.base_iv,
             inputs["expiry_dt"], inputs["trading_days_to_expiry"], leg_action, entry_condition,
-            exit_condition, day, instrument.lot_size, instrument.strike_step,
+            exit_condition, day, instrument.lot_size, instrument.strike_step, entry_time=entry_time,
         )
         (trades if trade is not None else skipped).append(trade if trade is not None else DaySkip(day, "no_signal"))
 
@@ -335,14 +372,18 @@ def live_status(
     entry_condition: Condition,
     exit_condition: Condition,
     as_of: date | None = None,
+    entry_time: time = DEFAULT_ENTRY_TIME,
+    expiry: date | None = None,
 ) -> tuple[TradeResult | None, str | None]:
     """Today's status, freshly re-evaluated every call: ``(trade, reason)``.
     Fed through the exact same ``simulate_day`` a backtest uses, just with
     today's bars so far. Uses the real live chain's solved IV at the
     selected strike (not the backtest's ``base_iv`` proxy), since a real
-    number genuinely exists here.
+    number genuinely exists here. ``expiry`` defaults to the nearest real
+    listed expiry (``app.data.feed.available_expiries(symbol)[0]``) when
+    not given.
     """
-    from app.data.feed import daily_series, generate_option_chain, india_vix, minute_ohlc_series
+    from app.data.feed import available_expiries, daily_series, generate_option_chain, india_vix, minute_ohlc_series
     from app.data.instruments import get_instrument
 
     today = as_of or date.today()
@@ -352,8 +393,9 @@ def live_status(
         bars = minute_ohlc_series(symbol, session_date=today)
     except Exception as exc:  # noqa: BLE001
         return None, str(exc)
-    if not bars or len(bars) < OPENING_CANDLE_MINUTES:
-        return None, "waiting for the 9:15-9:20 opening candle to close"
+    entry_idx = _find_bar_at_or_after(bars, entry_time)
+    if entry_idx is None:
+        return None, f"waiting for the entry time ({entry_time.strftime('%H:%M')}) to be reached"
 
     try:
         daily_bars = daily_series(symbol, days=40)
@@ -361,7 +403,13 @@ def live_status(
         return None, str(exc)
     close_by_date = {d: c for d, _o, _h, _l, c, _v in daily_bars}
 
-    inputs = _resolve_day_inputs(symbol, today, close_by_date)
+    if expiry is None:
+        try:
+            expiry = available_expiries(symbol)[0]
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+
+    inputs = _resolve_day_inputs(symbol, today, close_by_date, expiry_override=expiry)
     if inputs is None:
         return None, "not enough prior daily history yet"
 
@@ -370,15 +418,15 @@ def live_status(
     except Exception as exc:  # noqa: BLE001
         return None, str(exc)
 
-    candle = aggregate_opening_candle(bars)
+    spot_at_entry = bars[entry_idx][4]
     strike_step = instrument.strike_step
     expected_move_pct = historical_expected_move_pct(inputs["prior_daily_closes"], inputs["trading_days_to_expiry"])
     strike = select_strike(
-        candle.close, leg_action.option_type, leg_action.strike_selection, strike_step,
+        spot_at_entry, leg_action.option_type, leg_action.strike_selection, strike_step,
         expected_move_pct if expected_move_pct > 0 else None,
     )
     try:
-        chain, chain_err = generate_option_chain(symbol), None
+        chain, chain_err = generate_option_chain(symbol, expiry=expiry), None
     except Exception as exc:  # noqa: BLE001
         chain, chain_err = None, str(exc)
     if chain_err or chain is None:
@@ -391,6 +439,6 @@ def live_status(
     trade = simulate_day(
         bars, inputs["prev_close"], vix, inputs["prior_daily_closes"], iv_proxy,
         inputs["expiry_dt"], inputs["trading_days_to_expiry"], leg_action, entry_condition,
-        exit_condition, today, instrument.lot_size, strike_step,
+        exit_condition, today, instrument.lot_size, strike_step, entry_time=entry_time,
     )
     return (trade, None) if trade is not None else (None, "entry condition not met today")

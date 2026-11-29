@@ -518,6 +518,24 @@ type and parameters from a dropdown, combine multiple rows with a single
 AND/OR choice per entry/exit side (a flat list + one combinator, not a
 nested expression-tree editor, matching what was actually asked for).
 
+Entry time and expiry are both explicit choices on this engine, not
+hardcoded assumptions (flagged and fixed after being asked about
+directly): **entry time** is a clock time you pick (default 9:19am, the
+opening candle's close — this module's original fixed behavior,
+preserved as the default so nothing changes if you don't touch it), not
+locked to the market open; the entry condition is still checked exactly
+once, at that moment, same screener-not-trigger behavior as before.
+**Expiry** is picked from the symbol's real available expiry dates
+(`app.data.feed.available_expiries`) rather than a silent "always
+nearest weekly" assumption that was actually wrong for every
+monthly-only instrument (BANKNIFTY/FINNIFTY/MIDCPNIFTY, every stock) —
+backtests take an `expiry_index` (0 = nearest, 1 = the one after that,
+...) re-resolved fresh *per replayed day* via the same cadence formula
+`app.data.mock_feed.available_expiries`/`_default_expiry` already use
+and are tested against for every instrument's real weekly/monthly
+rules; live mode instead takes one concrete calendar date, since live
+only ever evaluates today.
+
 **A fixed-time short straddle** (`app.analytics.short_straddle_time`,
 `app.backtest.short_straddle_time_backtest`) — a separate, deliberately
 simple strategy confirmed exactly as given: sell ATM CE + ATM PE at

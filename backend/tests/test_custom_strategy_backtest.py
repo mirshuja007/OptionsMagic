@@ -5,7 +5,7 @@ import pytest
 
 from app.analytics.conditions import AlwaysFalse, AlwaysTrue, GapCondition, IvRegimeCondition, MarketSnapshot, Or, PremiumChangeCondition, VixCondition
 from app.analytics.custom_strategy import LegAction, StrikeSelection
-from app.backtest.custom_strategy_backtest import BacktestSummary, TradeResult, run_backtest, simulate_day
+from app.backtest.custom_strategy_backtest import BacktestSummary, TradeResult, live_status, run_backtest, simulate_day
 from app.core.black_scholes import OptionType, price as bs_price
 from app.strategy.legs import Side
 
@@ -210,3 +210,79 @@ def test_run_backtest_against_mock_feed_covers_every_requested_day(monkeypatch):
     skip_days = {s.day for s in summary.skipped_days}
     assert trade_days.isdisjoint(skip_days)
     assert len(trade_days | skip_days) == 10
+
+
+def test_simulate_day_entry_time_is_configurable():
+    from datetime import time as dtime
+
+    bars = _candle() + [_bar(11, 0, SPOT), _bar(11, 1, SPOT)]
+    trade = simulate_day(
+        bars, prev_close=SPOT, vix=20.0, prior_daily_closes=_alternating_closes(), iv_proxy=0.14,
+        expiry_dt=LONG_EXPIRY_DT, trading_days_to_expiry=20, leg_action=SELL_ATM_CALL,
+        entry_condition=ALWAYS_TRUE, exit_condition=NEVER_TRUE, day=DAY, lot_size=75, strike_step=STEP,
+        entry_time=dtime(11, 0),
+    )
+    assert trade is not None
+    assert trade.entry_time == datetime(2026, 1, 5, 11, 0)
+
+
+def test_simulate_day_returns_none_when_entry_time_never_occurs_in_bars():
+    from datetime import time as dtime
+
+    trade = simulate_day(
+        _candle(), prev_close=SPOT, vix=20.0, prior_daily_closes=_alternating_closes(), iv_proxy=0.14,
+        expiry_dt=LONG_EXPIRY_DT, trading_days_to_expiry=20, leg_action=SELL_ATM_CALL,
+        entry_condition=ALWAYS_TRUE, exit_condition=NEVER_TRUE, day=DAY, lot_size=75, strike_step=STEP,
+        entry_time=dtime(14, 30),  # none of _candle()'s 5 bars (9:15-9:19) reach this
+    )
+    assert trade is None
+
+
+def test_run_backtest_with_a_monthly_cadence_index_uses_its_own_expiry_formula(monkeypatch):
+    # No explicit as_of: app.data.mock_feed.daily_series anchors its simulated history to the
+    # real "today" regardless of as_of (a pre-existing mock-feed limitation, not specific to
+    # this strategy), so leaving as_of at its default keeps that anchor aligned with "today"
+    # here too, instead of landing every day on "insufficient_history" from a mismatched anchor.
+    monkeypatch.setenv("MARKET_DATA_PROVIDER", "mock")
+    summary = run_backtest(
+        "BANKNIFTY", SELL_ATM_CALL, ALWAYS_TRUE, PremiumChangeCondition("entry", ">=", 20.0),
+        lookback_trading_days=8,
+    )
+    assert isinstance(summary, BacktestSummary)
+    assert summary.total_trades + len(summary.skipped_days) == 8
+    assert summary.total_trades > 0
+
+
+def test_run_backtest_expiry_index_picks_a_later_expiry(monkeypatch):
+    from app.data.mock_feed import available_expiries as mock_available_expiries
+
+    monkeypatch.setenv("MARKET_DATA_PROVIDER", "mock")
+    nearest = run_backtest(
+        "NIFTY", SELL_ATM_CALL, ALWAYS_TRUE, PremiumChangeCondition("entry", ">=", 20.0),
+        lookback_trading_days=5, expiry_index=0,
+    )
+    next_one = run_backtest(
+        "NIFTY", SELL_ATM_CALL, ALWAYS_TRUE, PremiumChangeCondition("entry", ">=", 20.0),
+        lookback_trading_days=5, expiry_index=1,
+    )
+    nearest_trade = next(t for t in nearest.trades)
+    later_trade = next(t for t in next_one.trades if t.day == nearest_trade.day)
+    day_expiries = mock_available_expiries("NIFTY", today=nearest_trade.day, count=2)
+    assert day_expiries[1] > day_expiries[0]
+    # A later expiry has more time value -> the same ATM call starts with a higher entry premium.
+    assert later_trade.entry_premium > nearest_trade.entry_premium
+
+
+def test_live_status_uses_given_expiry_and_entry_time(monkeypatch):
+    from datetime import time as dtime
+
+    monkeypatch.setenv("MARKET_DATA_PROVIDER", "mock")
+    from app.data.feed import available_expiries
+
+    expiry = available_expiries("NIFTY")[1]
+    trade, reason = live_status(
+        "NIFTY", SELL_ATM_CALL, ALWAYS_TRUE, PremiumChangeCondition("entry", ">=", 20.0),
+        entry_time=dtime(11, 0), expiry=expiry,
+    )
+    assert trade is not None
+    assert trade.entry_time.time() == dtime(11, 0)
